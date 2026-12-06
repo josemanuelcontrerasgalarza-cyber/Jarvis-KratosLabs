@@ -307,52 +307,121 @@ const decodeEntities = (t: string) =>
 
 type SearchResult = { title: string; url: string; snippet: string };
 
-/** Búsqueda web sin clave: DuckDuckGo (HTML) con Wikipedia como respaldo. */
-export async function webSearch(query: string): Promise<string> {
-  query = query.trim();
-  if (!query) return JSON.stringify({ error: "Consulta vacía" });
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
-  let results: SearchResult[] = [];
-  let source = "duckduckgo";
-  try {
-    const res = await fetch("https://html.duckduckgo.com/html/", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
-        "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
-      },
-      body: new URLSearchParams({ q: query, kl: "es-es" }).toString(),
-      signal: AbortSignal.timeout(8000),
-    });
-    results = parseDuckDuckGo(await res.text());
-  } catch {
-    /* sigue con el respaldo */
-  }
+type Provider = { name: string; run: (q: string) => Promise<SearchResult[]> };
 
-  if (!results.length) {
-    source = "wikipedia";
-    try {
-      const url =
-        `https://es.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=6&utf8=1&srsearch=` +
-        encodeURIComponent(query);
-      const json = await fetch(url, {
-        headers: { "User-Agent": "JarvisAssistant/1.0" },
-        signal: AbortSignal.timeout(8000),
-      }).then((r) => r.json());
-      results = (json?.query?.search ?? []).map((r: any) => ({
+const SEARCH_PROVIDERS: Provider[] = [
+  {
+    name: "duckduckgo",
+    run: async (q) => {
+      const res = await fetch("https://html.duckduckgo.com/html/", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": BROWSER_UA,
+          "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+        },
+        body: new URLSearchParams({ q, kl: "es-es" }).toString(),
+        signal: AbortSignal.timeout(7000),
+      });
+      return parseDuckDuckGo(await res.text());
+    },
+  },
+  {
+    name: "bing",
+    run: async (q) => {
+      const res = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=es&count=10`, {
+        headers: { "User-Agent": BROWSER_UA, "Accept-Language": "es-ES,es;q=0.9,en;q=0.8" },
+        signal: AbortSignal.timeout(7000),
+      });
+      return parseBing(await res.text());
+    },
+  },
+  {
+    name: "google-news",
+    run: async (q) => {
+      const res = await fetch(
+        `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=es-419&gl=US&ceid=US:es-419`,
+        { headers: { "User-Agent": BROWSER_UA }, signal: AbortSignal.timeout(7000) },
+      );
+      return parseNewsRss(await res.text());
+    },
+  },
+  {
+    name: "wikipedia",
+    run: async (q) => {
+      const json = await fetch(
+        `https://es.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=6&utf8=1&srsearch=${encodeURIComponent(q)}`,
+        { headers: { "User-Agent": "JarvisAssistant/1.0" }, signal: AbortSignal.timeout(7000) },
+      ).then((r) => r.json());
+      return (json?.query?.search ?? []).map((r: any) => ({
         title: r.title,
         url: `https://es.wikipedia.org/wiki/${encodeURIComponent(String(r.title).replace(/ /g, "_"))}`,
         snippet: decodeEntities(r.snippet ?? ""),
       }));
-    } catch {
-      /* sin resultados */
+    },
+  },
+];
+
+/** Búsqueda web sin clave: prueba DuckDuckGo, Bing, Google News y Wikipedia, en ese orden. */
+export async function webSearch(query: string): Promise<string> {
+  query = query.trim();
+  if (!query) return JSON.stringify({ error: "Consulta vacía" });
+
+  const attempts: string[] = [];
+  for (const provider of SEARCH_PROVIDERS) {
+    try {
+      const results = await provider.run(query);
+      attempts.push(`${provider.name}:${results.length}`);
+      if (results.length) {
+        return JSON.stringify({ query, source: provider.name, attempts, results: results.slice(0, 6) });
+      }
+    } catch (err: any) {
+      attempts.push(`${provider.name}:error(${err?.name ?? "fallo"})`);
     }
   }
+  return JSON.stringify({ query, attempts, error: "No se encontraron resultados" });
+}
 
-  if (!results.length) return JSON.stringify({ query, error: "No se encontraron resultados" });
-  return JSON.stringify({ query, source, results: results.slice(0, 6) });
+export function parseBing(html: string): SearchResult[] {
+  const out: SearchResult[] = [];
+  const blocks = html.split(/<li[^>]+class="[^"]*\bb_algo\b[^"]*"/).slice(1);
+  for (const block of blocks) {
+    const a = block.match(/<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    if (!a) continue;
+    let href = a[1].replace(/&amp;/g, "&");
+    const u = href.match(/[?&]u=a1([^&]+)/);
+    if (u) {
+      try {
+        href = Buffer.from(u[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+      } catch {}
+    }
+    if (!/^https?:/.test(href)) continue;
+    const snip = block.match(/<p[^>]*>([\s\S]*?)<\/p>/);
+    out.push({ title: decodeEntities(a[2]), url: href, snippet: snip ? decodeEntities(snip[1]) : "" });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+export function parseNewsRss(xml: string): SearchResult[] {
+  const out: SearchResult[] = [];
+  for (const item of xml.split("<item>").slice(1)) {
+    const tag = (name: string) => {
+      const m = item.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)<\\/${name}>`));
+      return m ? decodeEntities(m[1].replace(/^<!\[CDATA\[|\]\]>$/g, "")) : "";
+    };
+    const title = tag("title");
+    const url = tag("link");
+    if (!title || !/^https?:/.test(url)) continue;
+    const date = tag("pubDate");
+    const source = tag("source");
+    out.push({ title, url, snippet: [source, date].filter(Boolean).join(" · ") });
+    if (out.length >= 8) break;
+  }
+  return out;
 }
 
 export function parseDuckDuckGo(html: string): SearchResult[] {

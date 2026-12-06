@@ -60,8 +60,8 @@ export async function GET(req: Request) {
     const summarize = (raw: string) => {
       try {
         const j = JSON.parse(raw);
-        if (j.error) return `error: ${j.error}`;
-        if (j.results) return `${j.source}: ${j.results.length} resultados · ${j.results[0]?.title}`;
+        if (j.error) return `error: ${j.error}${j.attempts ? ` [${j.attempts.join(", ")}]` : ""}`;
+        if (j.results) return `${j.source}: ${j.results.length} resultados · ${j.results[0]?.title} [${(j.attempts ?? []).join(", ")}]`;
         if (j.actual) return `${j.lugar}: ${j.actual.temperatura_c} °C, ${j.actual.estado}`;
         return raw.slice(0, 120);
       } catch {
