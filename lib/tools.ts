@@ -9,6 +9,7 @@ export const TOOL_LABELS: Record<string, string> = {
   forget: "Borrando un recuerdo",
   list_memories: "Revisando memoria",
   fetch_url: "Leyendo una página web",
+  web_search: "Buscando en internet",
 };
 
 export const toolDefinitions: ToolDefinition[] = [
@@ -85,6 +86,21 @@ export const toolDefinitions: ToolDefinition[] = [
   {
     type: "function",
     function: {
+      name: "web_search",
+      description:
+        "Busca en internet información actual (noticias, precios, datos recientes, documentación). Devuelve títulos, enlaces y resúmenes. Usa fetch_url después si necesitas leer una página completa.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Consulta de búsqueda" },
+        },
+        required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "fetch_url",
       description: "Descarga una página web pública y devuelve su texto (truncado).",
       parameters: {
@@ -130,6 +146,8 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
       }
       case "fetch_url":
         return await fetchUrl(String(args.url ?? ""));
+      case "web_search":
+        return await webSearch(String(args.query ?? ""));
       default:
         return JSON.stringify({ error: `Herramienta desconocida: ${name}` });
     }
@@ -273,4 +291,85 @@ async function fetchUrl(url: string) {
     .replace(/\s+/g, " ")
     .trim();
   return JSON.stringify({ status: res.status, url: u.toString(), text: text.slice(0, 8000) });
+}
+
+const decodeEntities = (t: string) =>
+  t
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+type SearchResult = { title: string; url: string; snippet: string };
+
+/** Búsqueda web sin clave: DuckDuckGo (HTML) con Wikipedia como respaldo. */
+export async function webSearch(query: string): Promise<string> {
+  query = query.trim();
+  if (!query) return JSON.stringify({ error: "Consulta vacía" });
+
+  let results: SearchResult[] = [];
+  let source = "duckduckgo";
+  try {
+    const res = await fetch("https://html.duckduckgo.com/html/", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+        "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+      },
+      body: new URLSearchParams({ q: query, kl: "es-es" }).toString(),
+      signal: AbortSignal.timeout(8000),
+    });
+    results = parseDuckDuckGo(await res.text());
+  } catch {
+    /* sigue con el respaldo */
+  }
+
+  if (!results.length) {
+    source = "wikipedia";
+    try {
+      const url =
+        `https://es.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=6&utf8=1&srsearch=` +
+        encodeURIComponent(query);
+      const json = await fetch(url, {
+        headers: { "User-Agent": "JarvisAssistant/1.0" },
+        signal: AbortSignal.timeout(8000),
+      }).then((r) => r.json());
+      results = (json?.query?.search ?? []).map((r: any) => ({
+        title: r.title,
+        url: `https://es.wikipedia.org/wiki/${encodeURIComponent(String(r.title).replace(/ /g, "_"))}`,
+        snippet: decodeEntities(r.snippet ?? ""),
+      }));
+    } catch {
+      /* sin resultados */
+    }
+  }
+
+  if (!results.length) return JSON.stringify({ query, error: "No se encontraron resultados" });
+  return JSON.stringify({ query, source, results: results.slice(0, 6) });
+}
+
+export function parseDuckDuckGo(html: string): SearchResult[] {
+  const out: SearchResult[] = [];
+  const blocks = html.split(/<div[^>]+class="[^"]*\bresult\b[^"]*"/).slice(1);
+  for (const block of blocks) {
+    if (/result--ad\b/.test(block.slice(0, 200))) continue;
+    const a = block.match(/<a[^>]+class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    if (!a) continue;
+    let href = a[1].replace(/&amp;/g, "&");
+    const uddg = href.match(/[?&]uddg=([^&]+)/);
+    if (uddg) href = decodeURIComponent(uddg[1]);
+    if (href.startsWith("//")) href = "https:" + href;
+    if (!/^https?:/.test(href) || /duckduckgo\.com\/y\.js/.test(href)) continue;
+    const snip = block.match(/class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(a|div|td)>/);
+    out.push({ title: decodeEntities(a[2]), url: href, snippet: snip ? decodeEntities(snip[1]) : "" });
+    if (out.length >= 8) break;
+  }
+  return out;
 }

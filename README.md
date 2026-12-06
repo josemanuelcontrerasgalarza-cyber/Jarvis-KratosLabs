@@ -5,11 +5,14 @@ Asistente personal de IA que vive en la nube: **Mistral Large** como cerebro, **
 ## Características
 
 - 🧠 **Mistral Large 4** vía **NVIDIA NIM** (`mistralai/mistral-large-4-1t-a52b`), o la API oficial de Mistral (`mistral-large-latest`), con respuestas en streaming.
+- 📷 **Visión**: adjunta, pega (Ctrl+V) o arrastra hasta 4 imágenes por mensaje.
+- 💻 **Instalable** como app de escritorio (PWA): botón "Instalar Jarvis en este PC" o el icono de instalar de la barra de direcciones.
 - 🛠 **Agente con herramientas** (function calling, hasta 5 rondas por mensaje):
   - `get_datetime`: fecha y hora en cualquier zona horaria
   - `get_weather`: clima actual y pronóstico de 3 días (Open-Meteo, sin clave)
   - `calculate`: calculadora segura (sin `eval`)
   - `remember` / `forget` / `list_memories`: memoria a largo plazo
+  - `web_search`: búsqueda en internet (DuckDuckGo, con Wikipedia como respaldo; sin clave)
   - `fetch_url`: lee páginas web públicas
 - 💾 **Neon**: conversaciones, mensajes y recuerdos persistentes. Las tablas se crean solas.
 - 🎙 **Voz**: dictado por micrófono y respuestas habladas (Web Speech API; mejor en Chrome o Edge).
@@ -55,7 +58,7 @@ npm run dev                  # http://localhost:3000
 | `JARVIS_TIMEZONE` | – | Zona IANA, p.ej. `Europe/Madrid` o `America/Mexico_City` |
 
 3. Deploy. 🚀
-4. Diagnóstico: abre `/api/health?key=TU_JARVIS_ACCESS_KEY&ping=1` para comprobar el modelo y la base de datos.
+4. Diagnóstico: abre `/api/health?key=TU_JARVIS_ACCESS_KEY&ping=1&tools=1&vision=1` para comprobar modelo, base de datos, herramientas y visión.
 
 ## Estructura
 

@@ -4,7 +4,8 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "J.A.R.V.I.S. · KratosLabs",
   description: "Asistente personal de IA con Mistral Large, Neon y Vercel.",
-  icons: { icon: "/icon.svg" },
+  icons: { icon: "/icon.svg", apple: "/apple-touch-icon.png" },
+  appleWebApp: { capable: true, title: "Jarvis", statusBarStyle: "black-translucent" },
 };
 
 export const viewport: Viewport = {

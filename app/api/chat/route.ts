@@ -8,15 +8,21 @@ export const maxDuration = 60;
 
 const MAX_TOOL_ROUNDS = 5;
 const HISTORY_LIMIT = 40;
+const MAX_IMAGES = 4;
+const MAX_IMAGE_CHARS = 3_000_000; // ~2,2 MB por imagen en base64
+const IMAGE_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 export async function POST(req: Request) {
-  let body: { conversationId?: string; message?: string };
+  let body: { conversationId?: string; message?: string; images?: unknown };
   try {
     body = await req.json();
   } catch {
     return Response.json({ error: "JSON inválido" }, { status: 400 });
   }
-  const message = (body.message ?? "").trim();
+  const images = (Array.isArray(body.images) ? body.images : [])
+    .filter((x): x is string => typeof x === "string" && IMAGE_RE.test(x) && x.length <= MAX_IMAGE_CHARS)
+    .slice(0, MAX_IMAGES);
+  const message = (body.message ?? "").trim() || (images.length ? "Analiza esta imagen." : "");
   if (!message) return Response.json({ error: "Mensaje vacío" }, { status: 400 });
   if (message.length > 20000) return Response.json({ error: "Mensaje demasiado largo" }, { status: 413 });
 
@@ -42,12 +48,21 @@ export async function POST(req: Request) {
     sql`SELECT id, content, created_at FROM memories ORDER BY id` as unknown as Promise<Memory[]>,
   ]);
 
-  await sql`INSERT INTO messages (conversation_id, role, content) VALUES (${conversationId}, 'user', ${message})`;
+  // Las imágenes no se guardan en la base de datos; solo se deja constancia en el texto.
+  const storedUser = images.length
+    ? `${message}\n\n📎 ${images.length === 1 ? "1 imagen adjunta" : `${images.length} imágenes adjuntas`}`
+    : message;
+  await sql`INSERT INTO messages (conversation_id, role, content) VALUES (${conversationId}, 'user', ${storedUser})`;
 
   const messages: ChatMessage[] = [
     { role: "system", content: systemPrompt(memories) },
     ...history.map((m) => ({ role: m.role, content: m.content }) as ChatMessage),
-    { role: "user", content: message },
+    {
+      role: "user",
+      content: images.length
+        ? [{ type: "text", text: message }, ...images.map((url) => ({ type: "image_url" as const, image_url: { url } }))]
+        : message,
+    },
   ];
 
   const encoder = new TextEncoder();

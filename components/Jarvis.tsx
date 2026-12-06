@@ -4,13 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Orb, type OrbState } from "@/components/Orb";
 import { Markdown } from "@/components/Markdown";
 
-type Msg = { role: "user" | "assistant"; content: string; tools?: string[]; error?: boolean };
+type Msg = { role: "user" | "assistant"; content: string; tools?: string[]; error?: boolean; images?: string[] };
 type Conversation = { id: string; title: string; updated_at: string };
 type Memory = { id: number; content: string; created_at: string };
 
 const SUGGESTIONS = [
   { icon: "☀", text: "¿Qué clima hará mañana en Madrid?" },
-  { icon: "◎", text: "Ayúdame a planificar mi día de forma productiva" },
+  { icon: "◎", text: "¿Cuáles son las noticias de tecnología más importantes de hoy?" },
   { icon: "∑", text: "Calcula el 18% de 2.450 más IVA del 21%" },
   { icon: "✦", text: "Recuerda que mi proyecto principal es KratosLabs" },
 ];
@@ -21,6 +21,32 @@ function greeting() {
   if (h < 13) return "Buenos días";
   if (h < 20) return "Buenas tardes";
   return "Buenas noches";
+}
+
+const MAX_ATTACHMENTS = 4;
+
+/** Reduce la imagen (máx. 1280 px, JPEG) para que la petición sea ligera. */
+async function compressImage(file: File): Promise<string> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = reject;
+      i.src = url;
+    });
+    const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.85);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 function plainText(md: string) {
@@ -49,6 +75,26 @@ export default function Jarvis({ userName }: { userName: string }) {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [clock, setClock] = useState("");
   const [hello, setHello] = useState("Hola");
+  const [attachments, setAttachments] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [copied, setCopied] = useState<number | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [installEvt, setInstallEvt] = useState<any>(null);
+
+  // Instalación como app de escritorio (PWA)
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallEvt(e);
+    };
+    const onInstalled = () => setInstallEvt(null);
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onPrompt);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -152,14 +198,33 @@ export default function Jarvis({ userName }: { userName: string }) {
     loadMemories();
   };
 
+  const addFiles = async (files: FileList | File[]) => {
+    const imgs = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    if (!imgs.length) return;
+    const room = MAX_ATTACHMENTS - attachments.length;
+    const urls = await Promise.all(imgs.slice(0, Math.max(0, room)).map(compressImage));
+    setAttachments((a) => [...a, ...urls].slice(0, MAX_ATTACHMENTS));
+    inputRef.current?.focus();
+  };
+
+  const copyMessage = async (i: number, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(i);
+      setTimeout(() => setCopied((c) => (c === i ? null : c)), 1500);
+    } catch {}
+  };
+
   const send = async (text?: string) => {
+    const images = text === undefined ? attachments : [];
     const content = (text ?? input).trim();
-    if (!content || busy) return;
+    if ((!content && !images.length) || busy) return;
     setInput("");
+    setAttachments([]);
     setBusy(true);
     setToolLabel(null);
     window.speechSynthesis?.cancel();
-    setMessages((m) => [...m, { role: "user", content }, { role: "assistant", content: "", tools: [] }]);
+    setMessages((m) => [...m, { role: "user", content, images }, { role: "assistant", content: "", tools: [] }]);
 
     const update = (fn: (msg: Msg) => Msg) =>
       setMessages((m) => {
@@ -176,7 +241,7 @@ export default function Jarvis({ userName }: { userName: string }) {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversationId: activeId, message: content }),
+        body: JSON.stringify({ conversationId: activeId, message: content, images }),
         signal: ctrl.signal,
       });
       if (res.status === 401) {
@@ -306,7 +371,7 @@ export default function Jarvis({ userName }: { userName: string }) {
           <Orb size={38} state={orbState} />
           <div>
             <div className="brand__name">J.A.R.V.I.S.</div>
-            <div className="brand__sub">KratosLabs · Mistral Large</div>
+            <div className="brand__sub">KratosLabs · Mistral Large 4</div>
           </div>
         </div>
 
@@ -361,13 +426,46 @@ export default function Jarvis({ userName }: { userName: string }) {
         </div>
 
         <div className="side-footer">
+          {installEvt && (
+            <button
+              className="btn-ghost btn-install"
+              onClick={async () => {
+                installEvt.prompt();
+                await installEvt.userChoice.catch(() => null);
+                setInstallEvt(null);
+              }}
+            >
+              ⬇ Instalar Jarvis en este PC
+            </button>
+          )}
           <button className="btn-ghost" onClick={logout}>⏻ Cerrar sesión</button>
         </div>
       </aside>
       {sidebarOpen && <div className="scrim" onClick={() => setSidebarOpen(false)} />}
 
       {/* ───────────── Main ───────────── */}
-      <main className="main">
+      <main
+        className="main"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files);
+        }}
+      >
+        {dragging && (
+          <div className="dropzone">
+            <div className="dropzone__inner">📷 Suelta la imagen para que Jarvis la analice</div>
+          </div>
+        )}
         <header className="hud">
           <button className="hud__menu" onClick={() => setSidebarOpen(true)} aria-label="Menú">☰</button>
           <div className="hud__status">
@@ -427,7 +525,28 @@ export default function Jarvis({ userName }: { userName: string }) {
                         <div className="typing"><span /><span /><span /></div>
                       )
                     ) : (
-                      <p className="msg__text">{m.content}</p>
+                      <>
+                        {m.images && m.images.length > 0 && (
+                          <div className="msg__images">
+                            {m.images.map((src, j) => (
+                              <img key={j} src={src} alt={`Imagen adjunta ${j + 1}`} />
+                            ))}
+                          </div>
+                        )}
+                        {m.content && <p className="msg__text">{m.content}</p>}
+                      </>
+                    )}
+                    {m.role === "assistant" && m.content && !(busy && i === messages.length - 1) && (
+                      <div className="msg__actions">
+                        <button onClick={() => copyMessage(i, m.content)} title="Copiar">
+                          {copied === i ? "✓ Copiado" : "⧉ Copiar"}
+                        </button>
+                        {voiceOn && (
+                          <button onClick={() => speak(m.content)} title="Leer en voz alta">
+                            🔊 Escuchar
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -437,6 +556,22 @@ export default function Jarvis({ userName }: { userName: string }) {
         </div>
 
         <footer className="composer-wrap">
+          {attachments.length > 0 && (
+            <div className="attachments">
+              {attachments.map((src, i) => (
+                <div key={i} className="attachment">
+                  <img src={src} alt={`Adjunto ${i + 1}`} />
+                  <button
+                    type="button"
+                    title="Quitar"
+                    onClick={() => setAttachments((a) => a.filter((_, j) => j !== i))}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <form
             className="composer"
             onSubmit={(e) => {
@@ -455,8 +590,37 @@ export default function Jarvis({ userName }: { userName: string }) {
                 <path d="M5 10a7 7 0 0 0 14 0M12 17v5" />
               </svg>
             </button>
+            <button
+              type="button"
+              className="icon-btn attach"
+              onClick={() => fileRef.current?.click()}
+              title="Adjuntar imagen"
+              disabled={attachments.length >= MAX_ATTACHMENTS}
+            >
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" />
+              </svg>
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files) addFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
             <textarea
               ref={inputRef}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData.files);
+                if (files.some((f) => f.type.startsWith("image/"))) {
+                  e.preventDefault();
+                  addFiles(files);
+                }
+              }}
               rows={1}
               value={input}
               placeholder={listening ? "Escuchando…" : "Escriba un comando o pregunta…"}
@@ -473,14 +637,14 @@ export default function Jarvis({ userName }: { userName: string }) {
                 ■
               </button>
             ) : (
-              <button type="submit" className="send" disabled={!input.trim()} title="Enviar">
+              <button type="submit" className="send" disabled={!input.trim() && !attachments.length} title="Enviar">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
                   <path d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12.6 2-12.6 2z" />
                 </svg>
               </button>
             )}
           </form>
-          <p className="hint">Mistral Large · Memoria persistente en Neon · Desplegado en Vercel</p>
+          <p className="hint">Mistral Large 4 · Visión · Búsqueda web · Memoria en Neon</p>
         </footer>
       </main>
     </div>
