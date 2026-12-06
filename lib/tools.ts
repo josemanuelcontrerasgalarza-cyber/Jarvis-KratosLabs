@@ -302,6 +302,8 @@ const decodeEntities = (t: string) =>
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&nbsp;/g, " ")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
     .replace(/\s+/g, " ")
     .trim();
 
@@ -313,6 +315,16 @@ const BROWSER_UA =
 type Provider = { name: string; run: (q: string) => Promise<SearchResult[]> };
 
 const SEARCH_PROVIDERS: Provider[] = [
+  {
+    name: "bing",
+    run: async (q) => {
+      const res = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=es&count=10`, {
+        headers: { "User-Agent": BROWSER_UA, "Accept-Language": "es-ES,es;q=0.9,en;q=0.8" },
+        signal: AbortSignal.timeout(7000),
+      });
+      return parseBing(await res.text());
+    },
+  },
   {
     name: "duckduckgo",
     run: async (q) => {
@@ -327,16 +339,6 @@ const SEARCH_PROVIDERS: Provider[] = [
         signal: AbortSignal.timeout(7000),
       });
       return parseDuckDuckGo(await res.text());
-    },
-  },
-  {
-    name: "bing",
-    run: async (q) => {
-      const res = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=es&count=10`, {
-        headers: { "User-Agent": BROWSER_UA, "Accept-Language": "es-ES,es;q=0.9,en;q=0.8" },
-        signal: AbortSignal.timeout(7000),
-      });
-      return parseBing(await res.text());
     },
   },
   {
@@ -365,7 +367,7 @@ const SEARCH_PROVIDERS: Provider[] = [
   },
 ];
 
-/** Búsqueda web sin clave: prueba DuckDuckGo, Bing, Google News y Wikipedia, en ese orden. */
+/** Búsqueda web sin clave: prueba Bing, DuckDuckGo, Google News y Wikipedia, en ese orden. */
 export async function webSearch(query: string): Promise<string> {
   query = query.trim();
   if (!query) return JSON.stringify({ error: "Consulta vacía" });

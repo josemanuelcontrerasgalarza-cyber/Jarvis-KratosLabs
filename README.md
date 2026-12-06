@@ -12,7 +12,7 @@ Asistente personal de IA que vive en la nube: **Mistral Large** como cerebro, **
   - `get_weather`: clima actual y pronóstico de 3 días (Open-Meteo, sin clave)
   - `calculate`: calculadora segura (sin `eval`)
   - `remember` / `forget` / `list_memories`: memoria a largo plazo
-  - `web_search`: búsqueda en internet (DuckDuckGo, con Wikipedia como respaldo; sin clave)
+  - `web_search`: búsqueda en internet (Bing, DuckDuckGo, Google News y Wikipedia como respaldo; sin clave)
   - `fetch_url`: lee páginas web públicas
 - 💾 **Neon**: conversaciones, mensajes y recuerdos persistentes. Las tablas se crean solas.
 - 🎙 **Voz**: dictado por micrófono y respuestas habladas (Web Speech API; mejor en Chrome o Edge).
