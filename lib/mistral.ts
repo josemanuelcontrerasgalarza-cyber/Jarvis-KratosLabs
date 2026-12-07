@@ -22,6 +22,31 @@ function provider() {
   throw new Error("Configura NVIDIA_API_KEY o MISTRAL_API_KEY");
 }
 
+const FIRST_BYTE_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS || 25000);
+
+/** fetch que aborta si el proveedor no empieza a responder a tiempo (evita cuelgues de 60 s). */
+async function fetchWithTimeout(name: string, url: string, init: RequestInit, outer?: AbortSignal) {
+  const ctrl = new AbortController();
+  const onOuter = () => ctrl.abort();
+  outer?.addEventListener("abort", onOuter);
+  const timer = setTimeout(() => ctrl.abort(new Error("timeout")), FIRST_BYTE_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (err: any) {
+    if (ctrl.signal.reason instanceof Error && ctrl.signal.reason.message === "timeout") {
+      throw new Error(
+        `${name === "nvidia" ? "NVIDIA" : "Mistral"} no respondió en ${Math.round(FIRST_BYTE_TIMEOUT_MS / 1000)} s. ` +
+          "El servicio del modelo parece saturado; inténtalo de nuevo en unos minutos.",
+      );
+    }
+    throw err;
+  } finally {
+    // Solo se limpia el temporizador: el aviso de cancelación del cliente debe seguir
+    // activo para cortar también la lectura del streaming.
+    clearTimeout(timer);
+  }
+}
+
 function extraParams(name: "nvidia" | "mistral") {
   return name === "nvidia"
     ? { top_p: 1, max_tokens: 4096, reasoning_effort: process.env.NVIDIA_REASONING_EFFORT || "medium" }
@@ -63,7 +88,7 @@ export async function streamChat(opts: {
 }): Promise<StreamResult> {
   const p = provider();
   const request = (withTools: boolean) =>
-    fetch(p.url, {
+    fetchWithTimeout(p.name, p.url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -79,8 +104,7 @@ export async function streamChat(opts: {
         stream: true,
         ...extraParams(p.name),
       }),
-      signal: opts.signal,
-    });
+    }, opts.signal);
 
   const wantsTools = !!opts.tools?.length;
   let res = await request(wantsTools);
@@ -178,7 +202,7 @@ export function providerInfo() {
 /** Llamada corta, sin streaming (para títulos, etc). */
 export async function completeChat(messages: ChatMessage[], maxTokens = 40): Promise<string> {
   const p = provider();
-  const res = await fetch(p.url, {
+  const res = await fetchWithTimeout(p.name, p.url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
